@@ -42,6 +42,20 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Cache de 30 min das consultas ao Google Ads: a cota diária do developer token é dividida entre todas as dashes da BYB.
+// Fica em memória, então vale enquanto o servidor (ou a instância da Vercel) estiver de pé.
+const ADS_CACHE_MS = 30 * 60 * 1000;
+const adsCache = new Map();
+function adsSearch(url, body, config) {
+  const key = `${url}|${String(body.query).replace(/\s+/g, ' ').trim()}`;
+  const hit = adsCache.get(key);
+  if (hit && Date.now() - hit.at < ADS_CACHE_MS) return hit.promise;
+  const promise = axios.post(url, body, config);
+  adsCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => adsCache.delete(key)); // erro não fica guardado
+  return promise;
+}
+
 // Cache for access token
 let cachedToken = null;
 let tokenExpiresAt = 0;
@@ -198,7 +212,7 @@ app.get('/api/accounts', async (req, res) => {
         AND customer_client.level > 0
     `;
 
-    const response = await axios.post(
+    const response = await adsSearch(
       `https://googleads.googleapis.com/${apiVersion}/customers/${mccId}/googleAds:search`,
       { query },
       {
@@ -294,13 +308,13 @@ async function getAccountBudgetData(customerId, accessToken, developerToken, mcc
 
   try {
     const [campaignRes, budgetRes] = await Promise.all([
-      axios.post(
+      adsSearch(
         `https://googleads.googleapis.com/${apiVersion}/customers/${customerId}/googleAds:search`,
         { query: campaignQuery },
         { headers: { 'Authorization': `Bearer ${accessToken}`, 'developer-token': developerToken, 'login-customer-id': mccId } }
       ).catch(err => { console.warn(`Campaign query failed for ${customerId}:`, err.message); return null; }),
 
-      axios.post(
+      adsSearch(
         `https://googleads.googleapis.com/${apiVersion}/customers/${customerId}/googleAds:search`,
         { query: budgetQuery },
         { headers: { 'Authorization': `Bearer ${accessToken}`, 'developer-token': developerToken, 'login-customer-id': mccId } }
@@ -431,19 +445,19 @@ app.get('/api/account-budget/:customerId', async (req, res) => {
 
     // Run queries in parallel, catching individual failures
     const [costRes, todayCostRes, billingRes, budgetData] = await Promise.all([
-      axios.post(
+      adsSearch(
         `https://googleads.googleapis.com/${apiVersion}/customers/${customerId}/googleAds:search`,
         { query: costQuery },
         { headers: { 'Authorization': `Bearer ${accessToken}`, 'developer-token': developerToken, 'login-customer-id': mccId } }
       ).catch(err => { console.warn(`Cost query failed for ${customerId}:`, err.message); return null; }),
 
-      axios.post(
+      adsSearch(
         `https://googleads.googleapis.com/${apiVersion}/customers/${customerId}/googleAds:search`,
         { query: todayCostQuery },
         { headers: { 'Authorization': `Bearer ${accessToken}`, 'developer-token': developerToken, 'login-customer-id': mccId } }
       ).catch(err => { console.warn(`Today's cost query failed for ${customerId}:`, err.message); return null; }),
 
-      axios.post(
+      adsSearch(
         `https://googleads.googleapis.com/${apiVersion}/customers/${customerId}/googleAds:search`,
         { query: billingQuery },
         { headers: { 'Authorization': `Bearer ${accessToken}`, 'developer-token': developerToken, 'login-customer-id': mccId } }
